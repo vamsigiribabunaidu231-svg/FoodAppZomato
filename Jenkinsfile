@@ -1,3 +1,4 @@
+
 pipeline {
     agent any
 
@@ -10,6 +11,13 @@ pipeline {
         IMAGE_NAME = 'zomato'
         IMAGE_TAG = "build-${BUILD_NUMBER}"
         CONTAINER_NAME = 'zomato-container'
+
+        AWS_REGION = 'ap-south-1'
+        ECR_REPO_NAME = 'foodapp-zomato'
+    }
+
+    triggers {
+        pollSCM('H/2 * * * *')
     }
 
     stages {
@@ -53,6 +61,47 @@ pipeline {
             }
         }
 
+        stage('AWS ECR Authentication') {
+            steps {
+                script {
+                    env.AWS_ACCOUNT_ID = sh(
+                        script: 'aws sts get-caller-identity --query Account --output text',
+                        returnStdout: true
+                    ).trim()
+
+                    env.ECR_REGISTRY = "${env.AWS_ACCOUNT_ID}.dkr.ecr.${env.AWS_REGION}.amazonaws.com"
+
+                    env.ECR_IMAGE = "${env.ECR_REGISTRY}/${env.ECR_REPO_NAME}:${env.IMAGE_TAG}"
+                }
+
+                sh '''
+                    aws ecr get-login-password \
+                        --region "$AWS_REGION" |
+                    docker login \
+                        --username AWS \
+                        --password-stdin "$ECR_REGISTRY"
+                '''
+            }
+        }
+
+        stage('Tag and Push to ECR') {
+            steps {
+                sh '''
+                    docker tag "$IMAGE_NAME:$IMAGE_TAG" "$ECR_IMAGE"
+
+                    docker push "$ECR_IMAGE"
+                '''
+            }
+        }
+
+        stage('Pull Image from ECR') {
+            steps {
+                sh '''
+                    docker pull "$ECR_IMAGE"
+                '''
+            }
+        }
+
         stage('Deploy Container') {
             steps {
                 sh '''
@@ -64,7 +113,7 @@ pipeline {
                         --name "$CONTAINER_NAME" \
                         --restart unless-stopped \
                         -p 3000:80 \
-                        "$IMAGE_NAME:$IMAGE_TAG"
+                        "$ECR_IMAGE"
                 '''
             }
         }
@@ -90,11 +139,19 @@ pipeline {
 
     post {
         success {
-            echo 'Production deployment successful!'
+            echo 'ECR production deployment successful!'
         }
 
         failure {
             echo 'Pipeline failed! Check console output.'
+        }
+
+        always {
+            sh '''
+                if [ -n "${ECR_REGISTRY:-}" ]; then
+                    docker logout "$ECR_REGISTRY"
+                fi
+            '''
         }
     }
 }
