@@ -1,4 +1,3 @@
-
 pipeline {
     agent any
 
@@ -14,38 +13,45 @@ pipeline {
     }
 
     stages {
+
         stage('Checkout Code') {
             steps {
                 checkout scm
             }
         }
 
-        stage('Build Docker Image') {
+        stage('Build Production Image') {
             steps {
-                sh 'docker build -t $IMAGE_NAME:$IMAGE_TAG .'
+                sh '''
+                    docker build --pull \
+                        -f Dockerfile.prod \
+                        -t "$IMAGE_NAME:$IMAGE_TAG" .
+                '''
             }
         }
-stage('Trivy Security Scan') {
-    steps {
-        sh '''
-            trivy image \
-                --cache-dir /var/lib/jenkins/trivy-cache \
-                --parallel 1 \
-                --scanners vuln \
-                --severity HIGH,CRITICAL \
-                --exit-code 0 \
-                --format table \
-                --output trivy-report.txt \
-                "$IMAGE_NAME:$IMAGE_TAG"
-        '''
-    }
-    post {
-        always {
-            archiveArtifacts artifacts: 'trivy-report.txt',
-                             allowEmptyArchive: true
+
+        stage('Trivy Security Scan') {
+            steps {
+                sh '''
+                    trivy image \
+                        --cache-dir /var/lib/jenkins/trivy-cache \
+                        --parallel 1 \
+                        --scanners vuln \
+                        --severity HIGH,CRITICAL \
+                        --exit-code 1 \
+                        --format table \
+                        --output trivy-report.txt \
+                        "$IMAGE_NAME:$IMAGE_TAG"
+                '''
+            }
+
+            post {
+                always {
+                    archiveArtifacts artifacts: 'trivy-report.txt',
+                                     allowEmptyArchive: true
+                }
+            }
         }
-    }
-}
 
         stage('Deploy Container') {
             steps {
@@ -56,9 +62,8 @@ stage('Trivy Security Scan') {
 
                     docker run -d \
                         --name "$CONTAINER_NAME" \
-                        -p 3000:3000 \
-                        -e HOST=0.0.0.0 \
-                        -e BROWSER=none \
+                        --restart unless-stopped \
+                        -p 3000:80 \
                         "$IMAGE_NAME:$IMAGE_TAG"
                 '''
             }
@@ -67,11 +72,12 @@ stage('Trivy Security Scan') {
         stage('Verify Deployment') {
             steps {
                 sh '''
-                    for i in $(seq 1 60); do
+                    for i in $(seq 1 30); do
                         if curl -fsS http://localhost:3000/ > /dev/null; then
                             echo "Application is running successfully"
                             exit 0
                         fi
+
                         sleep 5
                     done
 
@@ -84,11 +90,11 @@ stage('Trivy Security Scan') {
 
     post {
         success {
-            echo 'Deployment successful!'
+            echo 'Production deployment successful!'
         }
 
         failure {
-            echo 'Deployment failed!'
+            echo 'Pipeline failed! Check console output.'
         }
     }
 }
