@@ -25,6 +25,27 @@ pipeline {
                 sh 'docker build -t $IMAGE_NAME:$IMAGE_TAG .'
             }
         }
+stage('Trivy Security Scan') {
+    steps {
+        sh '''
+            trivy image \
+                --cache-dir /var/lib/jenkins/trivy-cache \
+                --parallel 1 \
+                --scanners vuln \
+                --severity HIGH,CRITICAL \
+                --exit-code 0 \
+                --format table \
+                --output trivy-report.txt \
+                "$IMAGE_NAME:$IMAGE_TAG"
+        '''
+    }
+    post {
+        always {
+            archiveArtifacts artifacts: 'trivy-report.txt',
+                             allowEmptyArchive: true
+        }
+    }
+}
 
         stage('Deploy Container') {
             steps {
